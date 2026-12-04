@@ -1,0 +1,17 @@
+services:
+  web:
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    ports: ["3000"]
+    environment:
+      DATABASE_URL:        # from the project's DATABASE_URL
+    depends_on: [db]
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD:   # from the project's POSTGRES_PASSWORD
+    volumes:
+      - data:/var/lib/postgresql/data
+volumes:
+  data:
