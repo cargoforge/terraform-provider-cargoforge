@@ -228,6 +228,11 @@ func (r *deploymentResource) deploy(ctx context.Context, plan *deploymentModel, 
 	}
 	notices, d := types.ListValueFrom(ctx, types.StringType, nonNil(v.Notices))
 	diags.Append(d...)
+	if v.Changes != nil {
+		for _, warning := range v.Changes.VolumeWarnings {
+			diags.AddWarning("Data from the live version won't carry over", warning)
+		}
+	}
 
 	dep, err := r.client.CreateDeployment(ctx, projectID, compose, client.NewIdempotencyKey())
 	if err != nil {

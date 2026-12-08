@@ -42,7 +42,7 @@ func New(baseURL, apiKey, userAgent string) *Client {
 		BaseURL:      strings.TrimRight(baseURL, "/"),
 		APIKey:       apiKey,
 		UserAgent:    userAgent,
-		HTTPClient:   &http.Client{Timeout: 60 * time.Second},
+		HTTPClient:   &http.Client{Timeout: 60 * time.Second, CheckRedirect: checkRedirect},
 		MaxRetries:   4,
 		MaxRetryWait: 60 * time.Second,
 	}
@@ -87,6 +87,9 @@ type requestOpts struct {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any, opts requestOpts) error {
+	if err := CheckURL(c.BaseURL); err != nil {
+		return err
+	}
 	var payload []byte
 	if body != nil {
 		var err error
@@ -321,6 +324,13 @@ type ComposeValidation struct {
 	Valid   bool     `json:"valid"`
 	Errors  []string `json:"errors"`
 	Notices []string `json:"notices"`
+	// Compared with the live version; nil before the first deploy.
+	Changes *ComposeChanges `json:"changes"`
+}
+
+type ComposeChanges struct {
+	AgainstVersion int64    `json:"against_version"`
+	VolumeWarnings []string `json:"volume_warnings"`
 }
 
 func (c *Client) ValidateCompose(ctx context.Context, projectID, composeYAML string) (*ComposeValidation, error) {

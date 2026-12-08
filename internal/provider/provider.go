@@ -85,6 +85,13 @@ func (p *cargoforgeProvider) Configure(ctx context.Context, req provider.Configu
 		return
 	}
 
+	if baseURL != "" {
+		if err := client.CheckURL(baseURL); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("base_url"), "Unsafe CargoForge API address", err.Error())
+			return
+		}
+	}
+
 	c := client.New(baseURL, apiKey, "terraform-provider-cargoforge/"+p.version)
 	resp.ResourceData = c
 	resp.DataSourceData = c
