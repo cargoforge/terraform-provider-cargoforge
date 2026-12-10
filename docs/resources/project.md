@@ -17,6 +17,10 @@ resource "cargoforge_project" "shop" {
   name             = "shop"
   preferred_region = "eu"
   always_on        = true
+
+  # Outbound connections go only to these and the compose file's
+  # x-cargoforge.egress hosts (docs: Outbound connections).
+  egress_allowed_hosts = ["api.stripe.com", "smtp.resend.com"]
 }
 ```
 
@@ -32,6 +36,8 @@ resource "cargoforge_project" "shop" {
 - `always_on` (Boolean) Never pause the project when it's idle (Cargo plan).
 - `block_crawlers_on_wake` (Boolean) Don't let known crawlers wake a paused project.
 - `browser_only_wake` (Boolean) Only let browser requests wake a paused project.
+- `egress_allowed_hosts` (Set of String) Hosts the containers may connect to besides the compose file's, such as `api.stripe.com`. Exact hostnames (no wildcards); IPv4 addresses and ranges on the Cargo plan.
+- `egress_policy` (String) Where the project's containers may open connections to: `allowlist` (only the hosts in the compose file's `x-cargoforge.egress` and `egress_allowed_hosts`; DNS always works) or `open` (anywhere). Unset: the platform's default for new projects (`allowlist`). `open` needs the Cargo plan. Inbound requests are never affected. Changes apply to running containers, no restart.
 - `preferred_location` (String) A location inside preferred_region. Changing it makes a new project.
 - `preferred_region` (String) Region to run in, such as `eu`. Changing it makes a new project. Unset: anywhere.
 

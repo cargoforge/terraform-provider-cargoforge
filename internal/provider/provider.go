@@ -105,6 +105,7 @@ func (p *cargoforgeProvider) Resources(_ context.Context) []func() resource.Reso
 		NewCronJobResource,
 		NewCustomDomainResource,
 		NewAccessProtectionResource,
+		NewDeadManSwitchResource,
 	}
 }
 

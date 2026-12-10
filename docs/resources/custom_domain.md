@@ -49,10 +49,16 @@ resource "cloudflare_dns_record" "www_acme" {
 - `project_id` (String) Project.
 - `service_name` (String) Compose service to serve.
 
+### Optional
+
+- `edge` (Boolean) Serve the domain through Cloudflare (the Edge domain add-on, $1 a month per domain on the Cargo plan, while it's rolling out only on accounts that have it). It can only be turned on once the domain is verified: until then apply leaves it off with a warning, and a later apply turns it on. Once on, point the CNAME at `edge_target_hostname` instead.
+
 ### Read-Only
 
 - `acme_challenge_record_name` (String) Name of the CNAME record that lets CargoForge get a certificate by DNS, when needed. Null otherwise.
 - `acme_challenge_target_hostname` (String) What `acme_challenge_record_name` must be a CNAME to.
+- `edge_status` (String) Edge state: null (off), `pending`, `active` or `leaving` (turned off, waiting for the CNAME to move back).
+- `edge_target_hostname` (String) With `edge` on: what `hostname` must be a CNAME to (DNS only).
 - `id` (String) Custom domain ID.
 - `target_hostname` (String) What `hostname` must be a CNAME to.
 - `verified` (Boolean) Whether CargoForge has seen the CNAME yet.

@@ -3,12 +3,15 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/cargoforge/terraform-provider-cargoforge/internal/client"
@@ -33,6 +36,8 @@ type projectModel struct {
 	BrowserOnlyWake     types.Bool   `tfsdk:"browser_only_wake"`
 	Status              types.String `tfsdk:"status"`
 	AccessProtected     types.Bool   `tfsdk:"access_protected"`
+	EgressPolicy        types.String `tfsdk:"egress_policy"`
+	EgressAllowedHosts  types.Set    `tfsdk:"egress_allowed_hosts"`
 }
 
 func (r *projectResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -87,6 +92,21 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:    true,
 				Description: "Whether visitors are asked for a password (see cargoforge_access_protection).",
 			},
+			"egress_policy": schema.StringAttribute{
+				Optional: true, Computed: true,
+				Description: "Where the project's containers may open connections to: `allowlist` (only the hosts in " +
+					"the compose file's `x-cargoforge.egress` and `egress_allowed_hosts`; DNS always works) or `open` " +
+					"(anywhere). Unset: the platform's default for new projects (`allowlist`). `open` needs the Cargo " +
+					"plan. Inbound requests are never affected. Changes apply to running containers, no restart.",
+				Validators:    []validator.String{stringvalidator.OneOf("open", "allowlist")},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"egress_allowed_hosts": schema.SetAttribute{
+				Optional: true, Computed: true, ElementType: types.StringType,
+				Description: "Hosts the containers may connect to besides the compose file's, such as `api.stripe.com`. " +
+					"Exact hostnames (no wildcards); IPv4 addresses and ranges on the Cargo plan.",
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+			},
 		},
 	}
 }
@@ -105,6 +125,22 @@ func (m *projectModel) fill(p *client.Project) {
 	m.BrowserOnlyWake = types.BoolValue(p.BrowserOnlyWake)
 	m.Status = types.StringValue(p.Status)
 	m.AccessProtected = types.BoolValue(p.AccessProtected)
+	m.EgressPolicy = types.StringValue(p.EgressPolicy)
+	hosts := p.EgressAllowedHosts
+	if hosts == nil {
+		hosts = []string{}
+	}
+	m.EgressAllowedHosts, _ = types.SetValueFrom(context.Background(), types.StringType, hosts)
+}
+
+// egressHosts is the planned hosts, or nil when they aren't set (or known).
+func egressHosts(ctx context.Context, v types.Set) *[]string {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	hosts := []string{}
+	v.ElementsAs(ctx, &hosts, false)
+	return &hosts
 }
 
 func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -113,11 +149,16 @@ func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.client.CreateProject(ctx, client.ProjectCreate{
+	create := client.ProjectCreate{
 		Name:              plan.Name.ValueString(),
 		PreferredRegion:   optString(plan.PreferredRegion),
 		PreferredLocation: optString(plan.PreferredLocation),
-	}, client.NewIdempotencyKey())
+		EgressPolicy:      optString(plan.EgressPolicy),
+	}
+	if hosts := egressHosts(ctx, plan.EgressAllowedHosts); hosts != nil {
+		create.EgressAllowedHosts = *hosts
+	}
+	p, err := r.client.CreateProject(ctx, create, client.NewIdempotencyKey())
 	if err != nil {
 		resp.Diagnostics.AddError("Creating project failed", err.Error())
 		return
@@ -186,6 +227,12 @@ func (r *projectResource) Update(ctx context.Context, req resource.UpdateRequest
 	}
 	if !plan.BrowserOnlyWake.Equal(state.BrowserOnlyWake) {
 		upd.BrowserOnlyWake = plan.BrowserOnlyWake.ValueBoolPointer()
+	}
+	if !plan.EgressPolicy.IsUnknown() && !plan.EgressPolicy.Equal(state.EgressPolicy) {
+		upd.EgressPolicy = optString(plan.EgressPolicy)
+	}
+	if !plan.EgressAllowedHosts.IsUnknown() && !plan.EgressAllowedHosts.Equal(state.EgressAllowedHosts) {
+		upd.EgressAllowedHosts = egressHosts(ctx, plan.EgressAllowedHosts)
 	}
 	p, err := r.client.UpdateProject(ctx, state.ID.ValueString(), upd)
 	if err != nil {

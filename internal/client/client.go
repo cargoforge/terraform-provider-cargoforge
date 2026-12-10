@@ -236,12 +236,18 @@ type Project struct {
 	PreferredRegion       *string `json:"preferred_region"`
 	PreferredLocation     *string `json:"preferred_location"`
 	DeploymentActualState *string `json:"deployment_actual_state"`
+	// docs/egress-policy.md: "open" or "allowlist", and the hosts allowed
+	// besides the compose file's x-cargoforge.egress.
+	EgressPolicy       string   `json:"egress_policy"`
+	EgressAllowedHosts []string `json:"egress_allowed_hosts"`
 }
 
 type ProjectCreate struct {
-	Name              string  `json:"name"`
-	PreferredRegion   *string `json:"preferred_region,omitempty"`
-	PreferredLocation *string `json:"preferred_location,omitempty"`
+	Name               string   `json:"name"`
+	PreferredRegion    *string  `json:"preferred_region,omitempty"`
+	PreferredLocation  *string  `json:"preferred_location,omitempty"`
+	EgressPolicy       *string  `json:"egress_policy,omitempty"`
+	EgressAllowedHosts []string `json:"egress_allowed_hosts,omitempty"`
 }
 
 // ProjectUpdate sends only the fields that are set.
@@ -251,6 +257,9 @@ type ProjectUpdate struct {
 	BlockCrawlersOnWake *bool   `json:"block_crawlers_on_wake,omitempty"`
 	BrowserOnlyWake     *bool   `json:"browser_only_wake,omitempty"`
 	PreferredRegion     *string `json:"preferred_region,omitempty"`
+	EgressPolicy        *string `json:"egress_policy,omitempty"`
+	// A pointer so an empty list (no hosts) is sent, not left out.
+	EgressAllowedHosts *[]string `json:"egress_allowed_hosts,omitempty"`
 }
 
 func (c *Client) CreateProject(ctx context.Context, in ProjectCreate, idempotencyKey string) (*Project, error) {
@@ -290,6 +299,32 @@ func (c *Client) SetAccessProtection(ctx context.Context, projectID, username, p
 
 func (c *Client) RemoveAccessProtection(ctx context.Context, projectID string) error {
 	return c.do(ctx, http.MethodDelete, "/projects/"+esc(projectID)+"/access-protection", nil, nil, requestOpts{})
+}
+
+// --- the dead-man switch (encrypted projects) ------------------------------
+
+// Encryption is GET /projects/{id}/encryption: the dead-man switch is off
+// while DeadManIntervalHours is nil.
+type Encryption struct {
+	Encrypted            bool    `json:"encrypted"`
+	IsLocked             bool    `json:"is_locked"`
+	DeadManIntervalHours *int64  `json:"dead_man_interval_hours"`
+	DeadManDeadline      *string `json:"dead_man_deadline"`
+}
+
+func (c *Client) GetEncryption(ctx context.Context, projectID string) (*Encryption, error) {
+	var out Encryption
+	err := c.do(ctx, http.MethodGet, "/projects/"+esc(projectID)+"/encryption", nil, &out, requestOpts{})
+	return &out, err
+}
+
+// SetDeadManSwitch turns the switch on (which also checks in) or, with nil,
+// off.
+func (c *Client) SetDeadManSwitch(ctx context.Context, projectID string, intervalHours *int64) (*Encryption, error) {
+	var out Encryption
+	body := map[string]any{"dead_man_interval_hours": intervalHours}
+	err := c.do(ctx, http.MethodPut, "/projects/"+esc(projectID)+"/encryption/settings", body, &out, requestOpts{})
+	return &out, err
 }
 
 type Endpoint struct {
@@ -487,6 +522,14 @@ type CustomDomain struct {
 	AcmeChallengeTargetHostname *string `json:"acme_challenge_target_hostname"`
 	VerifiedAt                  *string `json:"verified_at"`
 	CertExpiresAt               *string `json:"cert_expires_at"`
+	// Edge domain add-on: null (off), "pending", "active" or "leaving".
+	EdgeStatus         *string `json:"edge_status"`
+	EdgeTargetHostname *string `json:"edge_target_hostname"`
+}
+
+// EdgeOn is whether the Edge domain add-on is on (and billed).
+func (d *CustomDomain) EdgeOn() bool {
+	return d.EdgeStatus != nil && (*d.EdgeStatus == "pending" || *d.EdgeStatus == "active")
 }
 
 func (c *Client) ListCustomDomains(ctx context.Context, projectID string) ([]CustomDomain, error) {
@@ -499,6 +542,14 @@ func (c *Client) CreateCustomDomain(ctx context.Context, projectID, serviceName,
 	var out CustomDomain
 	body := map[string]string{"service_name": serviceName, "hostname": hostname}
 	err := c.do(ctx, http.MethodPost, "/projects/"+esc(projectID)+"/custom-domains", body, &out, requestOpts{})
+	return &out, err
+}
+
+// SetCustomDomainEdge turns the Edge domain add-on on or off.
+func (c *Client) SetCustomDomainEdge(ctx context.Context, projectID, id string, enabled bool) (*CustomDomain, error) {
+	var out CustomDomain
+	body := map[string]bool{"enabled": enabled}
+	err := c.do(ctx, http.MethodPut, "/projects/"+esc(projectID)+"/custom-domains/"+esc(id)+"/edge", body, &out, requestOpts{})
 	return &out, err
 }
 

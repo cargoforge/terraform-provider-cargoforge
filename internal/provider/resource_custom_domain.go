@@ -3,9 +3,11 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -31,6 +33,9 @@ type customDomainModel struct {
 	AcmeChallengeRecordName     types.String `tfsdk:"acme_challenge_record_name"`
 	AcmeChallengeTargetHostname types.String `tfsdk:"acme_challenge_target_hostname"`
 	Verified                    types.Bool   `tfsdk:"verified"`
+	Edge                        types.Bool   `tfsdk:"edge"`
+	EdgeStatus                  types.String `tfsdk:"edge_status"`
+	EdgeTargetHostname          types.String `tfsdk:"edge_target_hostname"`
 }
 
 func (r *customDomainResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -65,6 +70,21 @@ func (r *customDomainResource) Schema(_ context.Context, _ resource.SchemaReques
 				Computed:    true,
 				Description: "Whether CargoForge has seen the CNAME yet.",
 			},
+			"edge": schema.BoolAttribute{
+				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+				Description: "Serve the domain through Cloudflare (the Edge domain add-on, $1 a month per domain on the " +
+					"Cargo plan, while it's rolling out only on accounts that have it). It can only be turned on once the " +
+					"domain is verified: until then apply leaves it off with a warning, and a later apply turns it on. " +
+					"Once on, point the CNAME at `edge_target_hostname` instead.",
+			},
+			"edge_status": schema.StringAttribute{
+				Computed:    true,
+				Description: "Edge state: null (off), `pending`, `active` or `leaving` (turned off, waiting for the CNAME to move back).",
+			},
+			"edge_target_hostname": schema.StringAttribute{
+				Computed:    true,
+				Description: "With `edge` on: what `hostname` must be a CNAME to (DNS only).",
+			},
 		},
 	}
 }
@@ -82,6 +102,30 @@ func (m *customDomainModel) fill(d *client.CustomDomain) {
 	m.AcmeChallengeRecordName = stringPtrOrNull(d.AcmeChallengeRecordName)
 	m.AcmeChallengeTargetHostname = stringPtrOrNull(d.AcmeChallengeTargetHostname)
 	m.Verified = types.BoolValue(d.VerifiedAt != nil)
+	m.Edge = types.BoolValue(d.EdgeOn())
+	m.EdgeStatus = stringPtrOrNull(d.EdgeStatus)
+	m.EdgeTargetHostname = stringPtrOrNull(d.EdgeTargetHostname)
+}
+
+// applyEdge turns Edge on or off to match want. A domain that isn't verified
+// yet can't have Edge: that's a warning, not an error, so the domain itself
+// is still created and a later apply turns Edge on.
+func (r *customDomainResource) applyEdge(ctx context.Context, d *client.CustomDomain, want bool, diags *diag.Diagnostics) *client.CustomDomain {
+	if d.EdgeOn() == want {
+		return d
+	}
+	if want && d.VerifiedAt == nil {
+		diags.AddWarning("Edge not turned on yet",
+			d.Hostname+" isn't verified yet, so Edge stays off for now. Add the CNAME, and once the domain is "+
+				"verified, run terraform apply again to turn Edge on.")
+		return d
+	}
+	updated, err := r.client.SetCustomDomainEdge(ctx, d.ProjectID, d.ID, want)
+	if err != nil {
+		diags.AddError("Turning Edge "+map[bool]string{true: "on", false: "off"}[want]+" failed", err.Error())
+		return d
+	}
+	return updated
 }
 
 func (r *customDomainResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -95,6 +139,7 @@ func (r *customDomainResource) Create(ctx context.Context, req resource.CreateRe
 		resp.Diagnostics.AddError("Adding custom domain failed", err.Error())
 		return
 	}
+	d = r.applyEdge(ctx, d, plan.Edge.ValueBool(), &resp.Diagnostics)
 	plan.fill(d)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
@@ -124,11 +169,31 @@ func (r *customDomainResource) Read(ctx context.Context, req resource.ReadReques
 	resp.State.RemoveResource(ctx)
 }
 
-// Update is never called: every argument forces a new domain.
+// Update only changes `edge`: every other argument forces a new domain.
 func (r *customDomainResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan customDomainModel
+	var plan, state customDomainModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	domains, err := r.client.ListCustomDomains(ctx, state.ProjectID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Reading custom domains failed", err.Error())
+		return
+	}
+	for i := range domains {
+		if domains[i].ID == state.ID.ValueString() {
+			d := r.applyEdge(ctx, &domains[i], plan.Edge.ValueBool(), &resp.Diagnostics)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			plan.fill(d)
+			resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+			return
+		}
+	}
+	resp.Diagnostics.AddError("Custom domain not found", "It was removed outside Terraform; apply again to add it back.")
 }
 
 func (r *customDomainResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

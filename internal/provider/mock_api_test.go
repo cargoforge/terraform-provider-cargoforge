@@ -19,19 +19,20 @@ type mockAPI struct {
 	mu     sync.Mutex
 	seq    int
 
-	projects     map[string]map[string]any
-	accessPass   map[string]string
-	deployments  map[string][]map[string]any // project id -> deployments, oldest first
-	composeOf    map[string]string           // deployment id -> submitted yaml
-	envVars      map[string]map[string]string
-	cronJobs     map[string]map[string]any
-	cronEnv      map[string]map[string]string
-	domains      map[string][]map[string]any
-	idempotency  map[string]map[string]any
-	requests     []string
-	pollsToStart int  // GETs a deployment needs before it's running
-	failDeploys  bool // new deployments end up failed
-	throttleNext int  // answer this many requests with 429 first
+	projects      map[string]map[string]any
+	accessPass    map[string]string
+	deployments   map[string][]map[string]any // project id -> deployments, oldest first
+	composeOf     map[string]string           // deployment id -> submitted yaml
+	envVars       map[string]map[string]string
+	cronJobs      map[string]map[string]any
+	cronEnv       map[string]map[string]string
+	domains       map[string][]map[string]any
+	idempotency   map[string]map[string]any
+	requests      []string
+	pollsToStart  int  // GETs a deployment needs before it's running
+	failDeploys   bool // new deployments end up failed
+	verifyDomains bool // new custom domains are verified at once
+	throttleNext  int  // answer this many requests with 429 first
 }
 
 const testAPIKey = "test-key"
@@ -128,6 +129,13 @@ func (m *mockAPI) handleProjects(w http.ResponseWriter, r *http.Request, parts [
 				"access_protected": false, "access_username": nil,
 				"preferred_region": body["preferred_region"], "preferred_location": body["preferred_location"],
 				"deployment_actual_state": nil,
+				"egress_policy":           "allowlist", "egress_allowed_hosts": []any{},
+			}
+			if v, ok := body["egress_policy"]; ok && v != nil {
+				p["egress_policy"] = v
+			}
+			if v, ok := body["egress_allowed_hosts"]; ok && v != nil {
+				p["egress_allowed_hosts"] = v
 			}
 			m.projects[id] = p
 			if key != "" {
@@ -148,7 +156,7 @@ func (m *mockAPI) handleProjects(w http.ResponseWriter, r *http.Request, parts [
 		case http.MethodGet:
 			writeJSON(w, 200, p)
 		case http.MethodPatch:
-			for _, k := range []string{"name", "always_on", "block_crawlers_on_wake", "browser_only_wake", "preferred_region"} {
+			for _, k := range []string{"name", "always_on", "block_crawlers_on_wake", "browser_only_wake", "preferred_region", "egress_policy", "egress_allowed_hosts"} {
 				if v, ok := body[k]; ok && v != nil {
 					p[k] = v
 				}
@@ -164,6 +172,22 @@ func (m *mockAPI) handleProjects(w http.ResponseWriter, r *http.Request, parts [
 		return
 	}
 	switch parts[1] {
+	case "encryption":
+		if len(parts) == 3 && parts[2] == "settings" && r.Method == http.MethodPut {
+			hours, _ := body["dead_man_interval_hours"].(float64)
+			if hours == 0 {
+				p["dead_man_interval_hours"], p["dead_man_deadline"] = nil, nil
+			} else {
+				m.seq++
+				p["dead_man_interval_hours"] = int(hours)
+				// A new deadline on every check-in, as the real one.
+				p["dead_man_deadline"] = fmt.Sprintf("2030-01-01T00:00:%02dZ", m.seq%60)
+			}
+		}
+		writeJSON(w, 200, map[string]any{
+			"encrypted": true, "is_locked": false,
+			"dead_man_interval_hours": p["dead_man_interval_hours"], "dead_man_deadline": p["dead_man_deadline"],
+		})
 	case "access-protection":
 		if r.Method == http.MethodPut {
 			pw, _ := body["password"].(string)
@@ -351,9 +375,31 @@ func (m *mockAPI) handleDomains(w http.ResponseWriter, r *http.Request, projectI
 			"acme_challenge_target_hostname": host + ".acme.cargoforge.dev",
 			"verified_at":                    nil, "last_checked_at": nil, "last_check_error": nil,
 			"cert_issued_at": nil, "cert_expires_at": nil, "cert_last_error": nil, "created_at": "2026-12-04T00:00:00Z",
+			"edge_status": nil, "edge_target_hostname": nil,
+		}
+		if m.verifyDomains {
+			d["verified_at"] = "2026-12-04T00:01:00Z"
 		}
 		m.domains[projectID] = append(m.domains[projectID], d)
 		writeJSON(w, 201, d)
+	case len(parts) == 2 && parts[1] == "edge" && r.Method == http.MethodPut:
+		for _, d := range m.domains[projectID] {
+			if d["id"] != parts[0] {
+				continue
+			}
+			if d["verified_at"] == nil {
+				writeJSON(w, 409, map[string]any{"detail": "Finish setting up this domain first."})
+				return
+			}
+			if on, _ := body["enabled"].(bool); on {
+				d["edge_status"], d["edge_target_hostname"] = "pending", "edge.cargoforge.app"
+			} else {
+				d["edge_status"] = nil
+			}
+			writeJSON(w, 200, d)
+			return
+		}
+		notFound(w, "Custom domain")
 	case r.Method == http.MethodDelete:
 		list := m.domains[projectID]
 		for i, d := range list {

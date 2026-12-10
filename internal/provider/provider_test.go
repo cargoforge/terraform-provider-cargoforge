@@ -46,6 +46,7 @@ resource "cargoforge_project" "app" {
   name             = "shop"
   preferred_region = "eu"
   always_on        = true
+  egress_allowed_hosts = ["api.stripe.com"]
 }
 
 resource "cargoforge_env_var" "db" {
@@ -115,6 +116,8 @@ func TestAccFullStack(t *testing.T) {
 					resource.TestCheckResourceAttr("cargoforge_project.app", "always_on", "true"),
 					resource.TestCheckResourceAttr("cargoforge_project.app", "status", "active"),
 					resource.TestCheckResourceAttr("cargoforge_project.app", "access_protected", "false"),
+					resource.TestCheckResourceAttr("cargoforge_project.app", "egress_policy", "allowlist"),
+					resource.TestCheckTypeSetElemAttr("cargoforge_project.app", "egress_allowed_hosts.*", "api.stripe.com"),
 					resource.TestCheckResourceAttr("cargoforge_env_var.db", "key", "DATABASE_URL"),
 					resource.TestCheckResourceAttr("cargoforge_deployment.app", "version", "1"),
 					resource.TestCheckResourceAttr("cargoforge_deployment.app", "actual_state", "running"),
@@ -475,4 +478,155 @@ resource "cargoforge_access_protection" "a" {
 	if n := api.count("PUT"); n != 0 {
 		t.Fatalf("expected no API calls, got %d", n)
 	}
+}
+
+func edgeConfig(edge bool) string {
+	return fmt.Sprintf(`
+resource "cargoforge_project" "shop" { name = "shop" }
+
+resource "cargoforge_custom_domain" "www" {
+  project_id   = cargoforge_project.shop.id
+  service_name = "web"
+  hostname     = "www.example.com"
+  edge         = %t
+}
+`, edge)
+}
+
+func TestAccCustomDomainEdge(t *testing.T) {
+	api := newMockAPI(t)
+	api.verifyDomains = true
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{
+				Config: edgeConfig(true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("cargoforge_custom_domain.www", "edge", "true"),
+					resource.TestCheckResourceAttr("cargoforge_custom_domain.www", "edge_status", "pending"),
+					resource.TestCheckResourceAttr("cargoforge_custom_domain.www", "edge_target_hostname", "edge.cargoforge.app"),
+				),
+			},
+			{Config: edgeConfig(true), PlanOnly: true},
+			{
+				// Turning it off changes the domain in place.
+				Config: edgeConfig(false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("cargoforge_custom_domain.www", "edge", "false"),
+					resource.TestCheckNoResourceAttr("cargoforge_custom_domain.www", "edge_status"),
+					func(*terraform.State) error {
+						if n := api.count("POST /projects/"); n != 1 { // the domain, created once
+							return fmt.Errorf("%d domain creates: the domain was replaced", n)
+						}
+						return nil
+					},
+				),
+			},
+			{ResourceName: "cargoforge_custom_domain.www", ImportState: true, ImportStateVerify: true,
+				ImportStateIdFunc: importID("cargoforge_custom_domain.www", "project_id", "id")},
+		},
+	})
+}
+
+func deadManConfig(hours int, checkIn string) string {
+	return fmt.Sprintf(`
+resource "cargoforge_project" "vault" { name = "vault" }
+
+resource "cargoforge_dead_man_switch" "vault" {
+  project_id     = cargoforge_project.vault.id
+  interval_hours = %d
+  check_in       = %q
+}
+`, hours, checkIn)
+}
+
+func TestAccDeadManSwitch(t *testing.T) {
+	api := newMockAPI(t)
+	puts := func() int { return api.count("PUT /projects/") }
+	var afterCreate int
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{
+				Config: deadManConfig(168, "a"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("cargoforge_dead_man_switch.vault", "interval_hours", "168"),
+					resource.TestCheckResourceAttrSet("cargoforge_dead_man_switch.vault", "deadline"),
+					func(*terraform.State) error { afterCreate = puts(); return nil },
+				),
+			},
+			// The same config again: no change, no check-in.
+			{Config: deadManConfig(168, "a"), PlanOnly: true},
+			// A new check_in value checks in.
+			{
+				Config: deadManConfig(168, "b"),
+				Check: func(*terraform.State) error {
+					if puts() <= afterCreate {
+						return fmt.Errorf("changing check_in didn't check in")
+					}
+					return nil
+				},
+			},
+			{Config: deadManConfig(24, "b"),
+				Check: resource.TestCheckResourceAttr("cargoforge_dead_man_switch.vault", "interval_hours", "24")},
+			{ResourceName: "cargoforge_dead_man_switch.vault", ImportState: true, ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{"check_in"}},
+		},
+	})
+}
+
+func TestAccDeadManIntervalRejectedBeforeAPI(t *testing.T) {
+	api := newMockAPI(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config: `
+resource "cargoforge_dead_man_switch" "v" {
+  project_id     = "00000000-0000-0000-0000-000000000000"
+  interval_hours = 12
+}`,
+			ExpectError: regexp.MustCompile(`must be between 24 and 2160`),
+		}},
+	})
+	if n := api.count("PUT"); n != 0 {
+		t.Fatalf("expected no API calls, got %d", n)
+	}
+}
+
+func TestAccEgressPolicyTurnedOffAndHostsCleared(t *testing.T) {
+	newMockAPI(t)
+	config := func(extra string) string {
+		return fmt.Sprintf(`
+resource "cargoforge_project" "app" {
+  name = "egress"
+%s
+}
+`, extra)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			// The invalid value goes first: the post-test destroy reuses the
+			// last step's config, so it has to be a valid one.
+			{
+				Config:      config(`  egress_policy = "closed"`),
+				ExpectError: regexp.MustCompile(`value must be one of`),
+			},
+			{
+				Config: config(`  egress_allowed_hosts = ["api.stripe.com", "smtp.resend.com"]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("cargoforge_project.app", "egress_policy", "allowlist"),
+					resource.TestCheckResourceAttr("cargoforge_project.app", "egress_allowed_hosts.#", "2"),
+				),
+			},
+			{
+				Config: config(`  egress_policy = "open"
+  egress_allowed_hosts = []`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("cargoforge_project.app", "egress_policy", "open"),
+					resource.TestCheckResourceAttr("cargoforge_project.app", "egress_allowed_hosts.#", "0"),
+				),
+			},
+		},
+	})
 }
