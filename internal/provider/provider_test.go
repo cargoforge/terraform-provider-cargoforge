@@ -569,6 +569,9 @@ func TestAccDeadManSwitch(t *testing.T) {
 			},
 			{Config: deadManConfig(24, "b"),
 				Check: resource.TestCheckResourceAttr("cargoforge_dead_man_switch.vault", "interval_hours", "24")},
+			// More time needs the passphrase, which Terraform doesn't hold.
+			{Config: deadManConfig(168, "b"), ExpectError: regexp.MustCompile(`A longer interval needs the passphrase`)},
+			{Config: deadManConfig(24, "b"), PlanOnly: true},
 			{ResourceName: "cargoforge_dead_man_switch.vault", ImportState: true, ImportStateVerify: true,
 				ImportStateVerifyIgnore: []string{"check_in"}},
 		},

@@ -175,6 +175,12 @@ func (m *mockAPI) handleProjects(w http.ResponseWriter, r *http.Request, parts [
 	case "encryption":
 		if len(parts) == 3 && parts[2] == "settings" && r.Method == http.MethodPut {
 			hours, _ := body["dead_man_interval_hours"].(float64)
+			// Like the API: more time, or off, needs the passphrase's proof.
+			if cur, on := p["dead_man_interval_hours"].(int); on && (hours == 0 || int(hours) > cur) && body["dead_man_proof"] == nil {
+				writeJSON(w, 403, map[string]any{"detail": map[string]any{
+					"code": "proof_required", "message": "needs the passphrase"}})
+				return
+			}
 			if hours == 0 {
 				p["dead_man_interval_hours"], p["dead_man_deadline"] = nil, nil
 			} else {

@@ -3,12 +3,12 @@
 page_title: "cargoforge_dead_man_switch Resource - cargoforge"
 subcategory: ""
 description: |-
-  The dead-man switch of an encrypted project: if nobody checks in within interval_hours, the project is stopped and its volumes are closed, and only its passphrase or recovery key opens it again (nobody at CargoForge can). Creating or changing it checks in; so does any change to check_in. Destroying it turns the switch off.
+  The dead-man switch of an encrypted project: if nobody checks in within interval_hours, the project is stopped and its volumes are closed, and only its passphrase or recovery key opens it again (nobody at CargoForge can). Creating or changing it checks in; so does any change to check_in. A longer interval, or turning it off, needs the passphrase, which Terraform doesn't hold: do those in the dashboard or the CLI. Destroying it only removes it from Terraform's state.
 ---
 
 # cargoforge_dead_man_switch (Resource)
 
-The dead-man switch of an encrypted project: if nobody checks in within interval_hours, the project is stopped and its volumes are closed, and only its passphrase or recovery key opens it again (nobody at CargoForge can). Creating or changing it checks in; so does any change to check_in. Destroying it turns the switch off.
+The dead-man switch of an encrypted project: if nobody checks in within interval_hours, the project is stopped and its volumes are closed, and only its passphrase or recovery key opens it again (nobody at CargoForge can). Creating or changing it checks in; so does any change to check_in. A longer interval, or turning it off, needs the passphrase, which Terraform doesn't hold: do those in the dashboard or the CLI. Destroying it only removes it from Terraform's state.
 
 ## Example Usage
 
