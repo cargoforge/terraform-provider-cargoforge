@@ -40,6 +40,7 @@ resource "cargoforge_project" "shop" {
 - `egress_policy` (String) Where the project's containers may open connections to: `allowlist` (only the hosts in the compose file's `x-cargoforge.egress` and `egress_allowed_hosts`; DNS always works) or `open` (anywhere). Unset: the platform's default for new projects (`allowlist`). `open` needs the Cargo plan. Inbound requests are never affected. Changes apply to running containers, no restart.
 - `preferred_location` (String) A location inside preferred_region. Changing it makes a new project.
 - `preferred_region` (String) Region to run in, such as `eu`. Changing it makes a new project. Unset: anywhere.
+- `stateless` (Boolean) A project that keeps no data: no volumes, every start is fresh from the image, and it costs nothing while asleep. Chosen at creation; changing it makes a new project.
 
 ### Read-Only
 

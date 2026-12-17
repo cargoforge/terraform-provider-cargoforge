@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -32,6 +33,7 @@ type projectModel struct {
 	PreferredRegion     types.String `tfsdk:"preferred_region"`
 	PreferredLocation   types.String `tfsdk:"preferred_location"`
 	AlwaysOn            types.Bool   `tfsdk:"always_on"`
+	Stateless           types.Bool   `tfsdk:"stateless"`
 	BlockCrawlersOnWake types.Bool   `tfsdk:"block_crawlers_on_wake"`
 	BrowserOnlyWake     types.Bool   `tfsdk:"browser_only_wake"`
 	Status              types.String `tfsdk:"status"`
@@ -71,6 +73,12 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplaceIfConfigured(), stringplanmodifier.UseStateForUnknown(),
 				},
+			},
+			"stateless": schema.BoolAttribute{
+				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+				Description: "A project that keeps no data: no volumes, every start is fresh from the image, and it " +
+					"costs nothing while asleep. Chosen at creation; changing it makes a new project.",
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()},
 			},
 			"always_on": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -121,6 +129,7 @@ func (m *projectModel) fill(p *client.Project) {
 	m.PreferredRegion = stringPtrOrNull(p.PreferredRegion)
 	m.PreferredLocation = stringPtrOrNull(p.PreferredLocation)
 	m.AlwaysOn = types.BoolValue(p.AlwaysOn)
+	m.Stateless = types.BoolValue(p.Stateless)
 	m.BlockCrawlersOnWake = types.BoolValue(p.BlockCrawlersOnWake)
 	m.BrowserOnlyWake = types.BoolValue(p.BrowserOnlyWake)
 	m.Status = types.StringValue(p.Status)
@@ -154,6 +163,7 @@ func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest
 		PreferredRegion:   optString(plan.PreferredRegion),
 		PreferredLocation: optString(plan.PreferredLocation),
 		EgressPolicy:      optString(plan.EgressPolicy),
+		Stateless:         plan.Stateless.ValueBool(),
 	}
 	if hosts := egressHosts(ctx, plan.EgressAllowedHosts); hosts != nil {
 		create.EgressAllowedHosts = *hosts

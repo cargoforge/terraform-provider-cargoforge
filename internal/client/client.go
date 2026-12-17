@@ -229,6 +229,7 @@ type Project struct {
 	Name                  string  `json:"name"`
 	Status                string  `json:"status"`
 	AlwaysOn              bool    `json:"always_on"`
+	Stateless             bool    `json:"stateless"`
 	BlockCrawlersOnWake   bool    `json:"block_crawlers_on_wake"`
 	BrowserOnlyWake       bool    `json:"browser_only_wake"`
 	AccessProtected       bool    `json:"access_protected"`
@@ -248,6 +249,7 @@ type ProjectCreate struct {
 	PreferredLocation  *string  `json:"preferred_location,omitempty"`
 	EgressPolicy       *string  `json:"egress_policy,omitempty"`
 	EgressAllowedHosts []string `json:"egress_allowed_hosts,omitempty"`
+	Stateless          bool     `json:"stateless,omitempty"`
 }
 
 // ProjectUpdate sends only the fields that are set.
